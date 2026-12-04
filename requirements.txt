@@ -1,0 +1,10 @@
+langchain
+langchain-community
+langchain-text-splitters
+langchain-openai
+langchain-nvidia-ai-endpoints
+chromadb
+streamlit>=1.43
+python-dotenv
+pypdf
+langchain-chroma

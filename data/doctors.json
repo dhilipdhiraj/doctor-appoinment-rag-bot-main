@@ -1,0 +1,6 @@
+[
+  {"name": "Dr. Ravi Kumar", "specialty": "Cardiology", "experience_years": 15, "languages": ["English", "Tamil"], "fee": 800},
+  {"name": "Dr. Meena Iyer", "specialty": "Dermatology", "experience_years": 10, "languages": ["English", "Tamil", "Hindi"], "fee": 600},
+  {"name": "Dr. Arjun Reddy", "specialty": "Orthopedics", "experience_years": 12, "languages": ["English", "Telugu", "Tamil"], "fee": 700},
+  {"name": "Dr. Suresh Babu", "specialty": "Neurology", "experience_years": 18, "languages": ["English", "Tamil"], "fee": 900}
+]
