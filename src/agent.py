@@ -1,5 +1,6 @@
 import re
 import json
+import difflib
 from datetime import date, datetime, timedelta
 
 from langchain_core.tools import tool
@@ -737,9 +738,34 @@ def _parse_date_choice(text: str, dates: list):
 # INTENT DETECTION
 # --------------------------------------------------
 
+# Words the intent detection relies on. Typos of these are corrected
+# (e.g. "appoinment" -> "appointment", "histroy" -> "history").
+_KEY_WORDS = ["appointment", "appointments", "history", "reschedule"]
+
+
+def _fix_typos(text: str) -> str:
+    """Correct common misspellings of the key words, so that a typo does
+    not push the message to the LLM (which may invent an answer)."""
+
+    fixed = []
+
+    for word in text.split():
+
+        core = re.sub(r"[^a-z]", "", word)
+
+        if len(core) >= 6:
+            match = difflib.get_close_matches(core, _KEY_WORDS, n=1, cutoff=0.75)
+            if match:
+                word = word.replace(core, match[0])
+
+        fixed.append(word)
+
+    return " ".join(fixed)
+
+
 def _detect_manage_intent(message: str):
 
-    text = message.lower()
+    text = _fix_typos(message.lower())
 
     # questions about the policy are answered from the hospital documents
     if re.search(r"\b(policy|charges?|fees?|refund|rules?|how (do|can|to)|can i)\b", text):
@@ -1247,6 +1273,15 @@ def chat(history: list) -> str:
 
     if intent:
         return _start_manage_flow(intent, latest_user_message)
+
+    # A lone phone number with no flow running: do not let the LLM
+    # invent a reply (it has no access to the appointment records).
+    if re.fullmatch(r"\d{10}", latest_user_message.strip()):
+        return (
+            "I'm not sure what you'd like to do with that number. "
+            "Say **my appointments**, **cancel appointment** or "
+            "**reschedule appointment**."
+        )
 
     # ----------------------------------------------
     # 2. DETECT SLOT SELECTION

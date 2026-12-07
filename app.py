@@ -4,7 +4,13 @@ from langchain_core.messages import HumanMessage, AIMessage
 
 from src.agent import chat as agent_chat, _clean_message
 from src.qa import handle_direct
-from src.pdf_check import check_pdf, stream_summary, REPLIES   # NEW
+from src.pdf_check import (                                # NEW
+    check_pdf,
+    stream_summary,
+    stream_answer,
+    is_report_question,
+    REPLIES,
+)
 from src.db import get_conn, init_db, seed_data, get_departments
 from src.tools import (
     check_availability,
@@ -72,16 +78,26 @@ with tab_chat:
         with st.chat_message(message["role"]):
             st.markdown(safe_text(message["content"]))
 
-            if message.get("sources"):
-                with st.expander("Sources"):
-                    for source in message["sources"]:
-                        st.write(f"- {source}")
+
+    # NEW: shows which report is active, with a button to remove it
+    active_report = st.session_state.get("report")
+
+    if active_report:
+        info_col, remove_col = st.columns([5, 1])
+        info_col.caption(
+            f"📄 Active report: **{active_report['name']}** "
+            "- ask me about any value in it."
+        )
+        if remove_col.button("Remove report"):
+            st.session_state.pop("report", None)
+            st.rerun()
 
     if st.button("Clear chat"):
         st.session_state.messages = []
+        st.session_state.pop("report", None)       # NEW
         st.rerun()
 
-    # ---------------- NEW: chat input with a "+" attach button ----------------
+    # ---------------- chat input with a "+" attach button ----------------
 
     submission = st.chat_input(
         "Ask about doctors, departments, timings, fees, insurance...",
@@ -96,30 +112,49 @@ with tab_chat:
         question = (submission.text or "").strip()
         pdf_file = submission.files[0] if submission.files else None
 
-    # PDF attached: check it, then stream the explanation
+    # ---------------- NEW: PDF attached ----------------
+    # Medical PDF: remember it, then either answer the typed question
+    # from it, or (no question) stream a short explanation.
+
     if pdf_file is not None:
 
-        # Step 1: fast check (no LLM)
-        status, pdf_text = check_pdf(pdf_file)
+        status, pdf_text = check_pdf(pdf_file)      # fast, no LLM
+
+        user_line = f"📄 Uploaded: {pdf_file.name}"
+        if question:
+            user_line += f"\n\n{question}"
 
         st.session_state.messages.append({
             "role": "user",
-            "content": f"📄 Uploaded: {pdf_file.name}"
+            "content": user_line
         })
 
         with st.chat_message("user"):
-            st.write(f"📄 Uploaded: {pdf_file.name}")
+            st.write(user_line)
 
         with st.chat_message("assistant"):
 
             if status == "ok":
-                # Step 2: stream the explanation as it is generated
+
+                # keep the report for follow-up questions
+                st.session_state["report"] = {
+                    "name": pdf_file.name,
+                    "text": pdf_text,
+                }
+
                 try:
-                    pdf_reply = st.write_stream(stream_summary(pdf_text))
+                    if question:
+                        pdf_reply = st.write_stream(
+                            stream_answer(pdf_text, question)
+                        )
+                    else:
+                        pdf_reply = st.write_stream(stream_summary(pdf_text))
                 except Exception as error:
                     pdf_reply = f"Sorry, I couldn't read that PDF ({error})."
                     st.markdown(pdf_reply)
+
             else:
+                st.session_state.pop("report", None)
                 pdf_reply = REPLIES[status]
                 st.markdown(pdf_reply)
 
@@ -129,7 +164,7 @@ with tab_chat:
             "sources": ["Uploaded PDF"]
         })
 
-    # --------------------------------------------------------------------------
+    # ---------------- normal text question ----------------
 
     if question and pdf_file is None:
 
@@ -143,77 +178,98 @@ with tab_chat:
         with st.chat_message("user"):
             st.write(question)
 
-        with st.chat_message("assistant"):
+        # Is a booking conversation in progress? (the agent hides
+        # its state inside its last reply)
+        last_reply = ""
+        if previous_history and previous_history[-1].get("role") == "assistant":
+            last_reply = str(previous_history[-1].get("content", ""))
 
-            with st.spinner("Thinking..."):
+        in_booking = "BOOKING_STATE" in last_reply
 
-                # Is a booking conversation in progress? (the agent hides
-                # its state inside its last reply)
-                last_reply = ""
-                if previous_history and previous_history[-1].get("role") == "assistant":
-                    last_reply = str(previous_history[-1].get("content", ""))
+        report = st.session_state.get("report")
 
-                in_booking = "BOOKING_STATE" in last_reply
+        # NEW: a report is loaded and the question is about it
+        if report and not in_booking and is_report_question(
+            question, report["text"]
+        ):
 
-                # 1) Database answers: unavailable departments / doctors,
-                #    department and doctor lists, callback phone numbers
-                direct = None
-
-                if not in_booking:
-                    direct = handle_direct(
-                        question,
-                        previous_history,
-                        handle_registered=False
+            with st.chat_message("assistant"):
+                try:
+                    answer = st.write_stream(
+                        stream_answer(report["text"], question)
                     )
+                except Exception as error:
+                    answer = f"Sorry, I couldn't read the report ({error})."
+                    st.markdown(answer)
 
-                if direct:
+            st.session_state.messages.append({
+                "role": "assistant",
+                "content": answer,
+                "sources": [f"Uploaded report: {report['name']}"]
+            })
 
-                    raw_reply, sources = direct
+        # everything else: your original flow, unchanged
+        else:
 
-                # 2) Everything else -> tool-enabled agent
-                #    (live availability and bookings from SQLite)
-                else:
+            with st.chat_message("assistant"):
 
-                    agent_history = []
+                with st.spinner("Thinking..."):
 
-                    for item in previous_history:
-                        if item.get("role") == "user":
-                            agent_history.append(
-                                HumanMessage(content=item["content"])
-                            )
-                        elif item.get("role") == "assistant":
-                            agent_history.append(
-                                AIMessage(content=item["content"])
-                            )
+                    # 1) Database answers: unavailable departments / doctors,
+                    #    department and doctor lists, callback phone numbers
+                    direct = None
 
-                    agent_history.append(HumanMessage(content=question))
+                    if not in_booking:
+                        direct = handle_direct(
+                            question,
+                            previous_history,
+                            handle_registered=False
+                        )
 
-                    try:
-                        raw_reply = agent_chat(agent_history)
-                    except Exception as error:
-                        raw_reply = FALLBACK_REPLY
-                        st.warning(f"Assistant error: {error}")
+                    if direct:
 
-                    sources = ["Live hospital database / appointment tools"]
+                        raw_reply, sources = direct
 
-            # IMPORTANT: keep the RAW reply (it carries the hidden booking
-            # state); only the displayed text is cleaned.
-            if not raw_reply or not str(raw_reply).strip():
-                raw_reply = FALLBACK_REPLY
+                    # 2) Everything else -> tool-enabled agent
+                    #    (live availability and bookings from SQLite)
+                    else:
 
-            st.markdown(safe_text(raw_reply))
+                        agent_history = []
 
-            if sources:
-                with st.expander("Sources"):
-                    for source in sources:
-                        st.write(f"- {source}")
+                        for item in previous_history:
+                            if item.get("role") == "user":
+                                agent_history.append(
+                                    HumanMessage(content=item["content"])
+                                )
+                            elif item.get("role") == "assistant":
+                                agent_history.append(
+                                    AIMessage(content=item["content"])
+                                )
 
-        # save ONCE, raw
-        st.session_state.messages.append({
-            "role": "assistant",
-            "content": raw_reply,
-            "sources": sources
-        })
+                        agent_history.append(HumanMessage(content=question))
+
+                        try:
+                            raw_reply = agent_chat(agent_history)
+                        except Exception as error:
+                            raw_reply = FALLBACK_REPLY
+                            st.warning(f"Assistant error: {error}")
+
+                        sources = ["Live hospital database / appointment tools"]
+
+                # IMPORTANT: keep the RAW reply (it carries the hidden booking
+                # state); only the displayed text is cleaned.
+                if not raw_reply or not str(raw_reply).strip():
+                    raw_reply = FALLBACK_REPLY
+
+                st.markdown(safe_text(raw_reply))
+
+
+            # save ONCE, raw
+            st.session_state.messages.append({
+                "role": "assistant",
+                "content": raw_reply,
+                "sources": sources
+            })
 
 
 # =====================================================

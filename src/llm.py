@@ -1,8 +1,10 @@
 import os
-from dotenv import load_dotenv
+
 from langchain_openai import ChatOpenAI
 
-load_dotenv()
+from src.env import load_env
+
+load_env()
 
 
 def get_llm():
@@ -17,6 +19,6 @@ def get_llm():
         api_key=api_key,
         temperature=0.2,
         max_tokens=1024,
-        # your sample had thinking ON; OFF is much faster for a booking bot
+        # thinking OFF = much faster answers for a booking bot
         extra_body={"chat_template_kwargs": {"enable_thinking": False}},
     )

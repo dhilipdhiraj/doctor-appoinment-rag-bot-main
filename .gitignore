@@ -6,4 +6,5 @@ __pycache__/
 .DS_Store
 database/*.db
 *.db
-chroma_nvidia/vectorstore/
+chroma_nvidia/
+vectorstore/

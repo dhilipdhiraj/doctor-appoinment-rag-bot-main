@@ -7,16 +7,20 @@ The app also calls load_documents() itself when the index is empty
 import json
 import os
 import shutil
+import warnings
 from pathlib import Path
 
-from dotenv import load_dotenv
 from langchain_core.documents import Document
 from langchain_chroma import Chroma
 from langchain_nvidia_ai_endpoints import NVIDIAEmbeddings
 
 from src.config import DATA_DIR
+from src.env import load_env
 
-load_dotenv()
+# hides the harmless "model type is unknown" warning
+warnings.filterwarnings("ignore", message=".*type is unknown.*")
+
+load_env()
 
 # New folder + collection name on purpose: the old Ollama vectors have a
 # different size and cannot be mixed with NVIDIA vectors.
